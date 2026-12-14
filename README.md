@@ -1,15 +1,15 @@
 # Gemeinsame Datenbank-Services
 
-Dieses Node.js-Modul stellt die REST-APIs für Bücherei, MeterPulse und Depotblick
-in einem Prozess bereit. Die bisherigen API-Routen bleiben unter `/api`
-erhalten. Die Datenbankzugänge werden nur vom Service verwendet, nicht in den
-Frontends. Depotblick speichert Zugänge und aktive Sessions verschlüsselt in
+Dieses Node.js-Modul stellt die REST-APIs für Bücherei, MeterPulse, Depotblick
+und das LXC-Dashboard in einem Prozess bereit. Die bisherigen API-Routen bleiben
+unter `/api` erhalten. Die Datenbankzugänge werden nur vom Service verwendet,
+nicht in den Frontends. Depotblick speichert Zugänge und aktive Sessions verschlüsselt in
 einer eigenen Datenbank und stellt aktive Sessions nach einem Neustart wieder
 her.
 
 ## Lokal starten
 
-1. `.env.example` nach `.env` kopieren, alle drei Datenbank-URLs eintragen und
+1. `.env.example` nach `.env` kopieren, alle Datenbank-URLs eintragen und
    für `DEPOTBLICK_SESSION_ENCRYPTION_KEY` einen stabilen 32-Byte-Schlüssel als
    64-stellige Hex-Zeichenfolge setzen (z. B. mit
    `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`).
@@ -29,6 +29,12 @@ Health-Prüfung prüft alle drei Datenbankverbindungen:
 GET http://127.0.0.1:3000/api/health
 ```
 
+Das LXC-Dashboard liest `GET /api/lxc/containers`. Dafür muss
+`LXC_DATABASE_URL` auf eine MariaDB-Datenbank zeigen. Die Tabellen werden bei
+der ersten Dashboard-Abfrage automatisch angelegt; der Datenbankbenutzer
+benötigt deshalb `CREATE`, `SELECT`, `INSERT`, `UPDATE` und `DELETE`. Das PVE-
+Skript verwendet dieselbe Datenbank-URL aus seiner lokalen Env-Datei.
+
 Die Depotblick-Routen (`/api/auth`, `/api/accounts`, `/api/instruments`,
 `/api/portfolio` und `/api/depot`) werden vom selben Prozess bedient. API-Tests
 für die comdirect-Anbindung laufen mit `npm.cmd run test:depotblick`.
@@ -47,7 +53,8 @@ installiert werden.
 
 Für Jenkins werden `NODEJS_24`, `DEPLOY_SSH_KEY`, `SERVICE_HOST` und die
 Credentials `meterpulse-database-url`, `buecherei-database-url`,
-`depotblick-database-url` und `depotblick-session-encryption-key` benötigt.
+`depotblick-database-url`, `lxc-dashboard-database-url` und
+`depotblick-session-encryption-key` benötigt.
 Der Depotblick-Datenbankbenutzer benötigt Rechte zum Erstellen und Ändern der
 beiden Depotblick-Tabellen. Der Verschlüsselungsschlüssel muss über Deployments
 hinweg stabil bleiben; bei Verlust lassen sich gespeicherte Sessions nicht

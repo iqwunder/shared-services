@@ -29,10 +29,12 @@ if (!process.env.BUECHEREI_DATABASE_URL) {
     throw new Error('BUECHEREI_DATABASE_URL muss gesetzt sein.');
 }
 const booksPool = mysql.createPool(process.env.BUECHEREI_DATABASE_URL);
+const lxcPool = process.env.LXC_DATABASE_URL ? mysql.createPool(process.env.LXC_DATABASE_URL) : null;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 const utilities = new Set(['electricity', 'gas', 'water']);
 const unitFor = (utility) => utility === 'electricity' ? 'kWh' : 'm³';
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+let lxcSchemaPromise;
 
 app.use(cors({ origin: allowedOrigins }));
 const depotblickApi = import('./depotblick/index.mjs');
@@ -212,10 +214,81 @@ function validatePvUtilityPayments(yearInput, input) {
     return { value: payments.sort((left, right) => left.month - right.month) };
 }
 
+async function ensureLxcSchema() {
+    if (!lxcPool) return false;
+    if (!lxcSchemaPromise) {
+        lxcSchemaPromise = (async () => {
+            await lxcPool.query(`
+                CREATE TABLE IF NOT EXISTS lxc_containers (
+                    container_id INT UNSIGNED NOT NULL PRIMARY KEY,
+                    name VARCHAR(255) NOT NULL,
+                    status VARCHAR(32) NOT NULL,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            `);
+            await lxcPool.query(`
+                CREATE TABLE IF NOT EXISTS lxc_updates (
+                    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    container_id INT UNSIGNED NOT NULL,
+                    started_at DATETIME NOT NULL,
+                    finished_at DATETIME NULL,
+                    status VARCHAR(32) NOT NULL,
+                    reboot_required BOOLEAN NOT NULL DEFAULT FALSE,
+                    reboot_performed BOOLEAN NOT NULL DEFAULT FALSE,
+                    details TEXT NULL,
+                    INDEX lxc_updates_container_id_id (container_id, id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            `);
+        })();
+    }
+
+    try {
+        await lxcSchemaPromise;
+        return true;
+    } catch (error) {
+        lxcSchemaPromise = undefined;
+        throw error;
+    }
+}
+
 app.get('/api/health', asyncRoute(async (_req, res) => {
     const { checkDepotblickStorage } = await depotblickApi;
-    await Promise.all([pool.query('SELECT 1'), booksPool.query('SELECT 1'), checkDepotblickStorage()]);
+    const checks = [pool.query('SELECT 1'), booksPool.query('SELECT 1'), checkDepotblickStorage()];
+    if (lxcPool) checks.push(lxcPool.query('SELECT 1'));
+    await Promise.all(checks);
     res.json({ status: 'ok' });
+}));
+
+app.get('/api/lxc/containers', asyncRoute(async (_req, res) => {
+    if (!await ensureLxcSchema()) {
+        return res.status(503).json({ error: 'LXC_DATABASE_URL ist nicht konfiguriert.' });
+    }
+
+    const [containers] = await lxcPool.query(`
+        SELECT
+            c.container_id AS containerId,
+            c.name,
+            c.status,
+            u.started_at AS lastUpdate,
+            u.status AS updateStatus,
+            u.reboot_required AS rebootRequired,
+            u.reboot_performed AS rebootPerformed,
+            u.details
+        FROM lxc_containers c
+        LEFT JOIN lxc_updates u
+            ON u.id = (
+                SELECT MAX(latest.id)
+                FROM lxc_updates latest
+                WHERE latest.container_id = c.container_id
+            )
+        ORDER BY c.container_id
+    `);
+
+    res.json(containers.map((container) => ({
+        ...container,
+        rebootRequired: Boolean(container.rebootRequired),
+        rebootPerformed: Boolean(container.rebootPerformed),
+    })));
 }));
 
 app.get('/api/books', asyncRoute(async (req, res) => {
